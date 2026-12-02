@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WerLab - word and character error rate for speech models</title>
+<meta name="description" content="Paste reference and hypothesis transcripts. WerLab computes word error rate and character error rate with substitutions, deletions and insertions, and lists the most common confusions.">
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --line:#262d38; --text:#e8ecf3; --muted:#98a2b3; --acc:#4c7dff; --hi:#ff6b6b; --med:#f5a524; --low:#6ea8fe; --ok:#3ddc97; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; line-height:1.5; }
+  .wrap { max-width:1120px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:28px; margin:0 0 6px; letter-spacing:-0.01em; }
+  .sub { color:var(--muted); margin:0 0 22px; max-width:780px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:18px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); margin:0 0 10px; font-weight:500; }
+  label { display:block; font-size:12px; color:var(--muted); margin:12px 0 4px; text-transform:uppercase; letter-spacing:.06em; }
+  label:first-of-type { margin-top:0; }
+  textarea { width:100%; min-height:210px; background:#0b0e13; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:12px; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; resize:vertical; white-space:pre; }
+  .btns { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:9px 14px; font:inherit; font-size:14px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:12px; }
+  .stat { background:#0b0e13; border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .stat b { display:block; font-size:19px; font-weight:600; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .item { border:1px solid var(--line); border-left:3px solid var(--line); border-radius:8px; padding:9px 12px; margin-bottom:8px; font-size:14px; }
+  .item.high { border-left-color:var(--hi); } .item.medium { border-left-color:var(--med); } .item.low { border-left-color:var(--low); } .item.ok { border-left-color:var(--ok); }
+  .item .t { font-weight:600; } .item .d { color:var(--muted); font-size:13px; margin-top:2px; white-space:pre-wrap; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:12px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  pre { background:#0b0e13; border:1px solid var(--line); border-radius:8px; padding:12px; font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace; overflow:auto; margin:0 0 10px; white-space:pre-wrap; max-height:340px; }
+  .err { color:#ff8a8a; font-size:13px; margin-top:8px; min-height:18px; }
+  .note { color:var(--muted); font-size:12.5px; margin:10px 0 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>WerLab</h1>
+  <p class="sub">Speech recognition quality is a number you can compute. Paste reference and model transcripts, one pair per line, and WerLab aligns them with edit distance, reports word and character error rates overall and per line, splits the errors into substitutions, deletions and insertions, and shows which words the model keeps confusing. Runs in your browser.</p>
+  <div class="grid">
+    <div class="panel">
+      <h2>Input</h2>
+      <div id="inputs"></div>
+      <div class="err" id="err"></div>
+      <div class="btns"><button id="b-run">Compute error rates</button><button id="b-sample" class="ghost">Load sample</button><button id="b-clear" class="ghost">Clear</button><button id="b-copy" class="ghost">Copy result</button></div>
+      <p class="note">Text is lowercased and punctuation is removed before comparing. WER = (S + D + I) / reference words.</p>
+    </div>
+    <div class="panel"><h2>Result</h2><div id="out"></div></div>
+  </div>
+</div>
+<script>
+// CORE START
+function norm(s) { return String(s || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim(); }
+function toks(s) { var n = norm(s); return n ? n.split(' ') : []; }
+function align(ref, hyp) {
+  var n = ref.length, m = hyp.length, d = [], i, j;
+  for (i = 0; i <= n; i++) { d[i] = []; for (j = 0; j <= m; j++) d[i][j] = i === 0 ? j : j === 0 ? i : 0; }
+  for (i = 1; i <= n; i++) for (j = 1; j <= m; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (ref[i - 1] === hyp[j - 1] ? 0 : 1));
+  var S = 0, D = 0, I = 0, subs = [];
+  i = n; j = m;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + (ref[i - 1] === hyp[j - 1] ? 0 : 1)) { if (ref[i - 1] !== hyp[j - 1]) { S++; subs.push(ref[i - 1] + ' -> ' + hyp[j - 1]); } i--; j--; }
+    else if (i > 0 && d[i][j] === d[i - 1][j] + 1) { D++; i--; }
+    else { I++; j--; }
+  }
+  return { S: S, D: D, I: I, subs: subs, n: n };
+}
+function lev(a, b) { return align(a.split(''), b.split('')); }
+function parse(text) {
+  var pairs = [], bad = 0;
+  String(text || '').split(/\r?\n/).forEach(function (l) { if (!l.trim()) return; var p = l.split('|||'); if (p.length !== 2) { bad++; return; } pairs.push({ ref: p[0].trim(), hyp: p[1].trim() }); });
+  return { pairs: pairs, bad: bad };
+}
+function evaluate(pairs) {
+  var tot = { S: 0, D: 0, I: 0, n: 0 }, cer = { e: 0, n: 0 }, conf = {}, lines = [];
+  pairs.forEach(function (p) {
+    var a = align(toks(p.ref), toks(p.hyp)), errs = a.S + a.D + a.I;
+    tot.S += a.S; tot.D += a.D; tot.I += a.I; tot.n += a.n;
+    var c = lev(norm(p.ref), norm(p.hyp)); cer.e += c.S + c.D + c.I; cer.n += c.n;
+    a.subs.forEach(function (s) { conf[s] = (conf[s] || 0) + 1; });
+    lines.push({ ref: p.ref, hyp: p.hyp, wer: a.n ? errs / a.n : (errs ? 1 : 0), errs: errs });
+  });
+  var top = Object.keys(conf).sort(function (x, y) { return conf[y] - conf[x] || (x < y ? -1 : 1); }).slice(0, 8).map(function (k) { return { pair: k, count: conf[k] }; });
+  return { wer: tot.n ? (tot.S + tot.D + tot.I) / tot.n : 0, cer: cer.n ? cer.e / cer.n : 0, S: tot.S, D: tot.D, I: tot.I, words: tot.n, lines: lines, top: top };
+}
+function run(inputs) {
+  var p = parse(inputs[0]); if (!p.pairs.length) return { error: 'Use one pair per line: reference ||| hypothesis' };
+  var r = evaluate(p.pairs), pc = function (x) { return (x * 100).toFixed(1) + '%'; };
+  return {
+    stats: [['word error rate', pc(r.wer)], ['character error rate', pc(r.cer)], ['substitutions', r.S], ['deletions', r.D], ['insertions', r.I], ['reference words', r.words]],
+    table: { head: ['Line', 'WER', 'Reference', 'Hypothesis'], rows: r.lines.map(function (l, i) { return [i + 1, pc(l.wer), l.ref, l.hyp]; }) },
+    items: r.top.map(function (t) { return { sev: t.count > 1 ? 'medium' : 'low', title: 'Confusion: ' + t.pair, text: t.count + ' time' + (t.count > 1 ? 's' : '') }; }).concat(p.bad ? [{ sev: 'low', title: p.bad + ' line(s) skipped', text: 'Missing the ||| separator.' }] : [])
+  };
+}
+var SAMPLE_INPUTS = ['please book an appointment for tuesday at three pm ||| please book an appointment for two days at three pm\nmy number is nine eight seven six ||| my number is nine eight seven six five\ncan you call me back tomorrow ||| can you call me tomorrow\nthe invoice is for four thousand rupees ||| the invoice is for for thousand rupees\nthanks goodbye ||| thanks goodbye'];
+
+// CORE END
+
+var LABELS = ["Pairs, one per line: reference ||| hypothesis"];
+function el(id) { return document.getElementById(id); }
+var lastText = '';
+
+function readInputs() { return LABELS.map(function (_, i) { return el('in' + i).value; }); }
+
+function render() {
+  var out = el('out'); out.innerHTML = ''; el('err').textContent = '';
+  var ins = readInputs();
+  if (!ins.some(function (s) { return s.trim(); })) { out.textContent = 'Paste input or load the sample.'; lastText = ''; return; }
+  var r;
+  try { r = run(ins); } catch (e) { el('err').textContent = 'Could not read the input: ' + e.message; return; }
+  if (r.error) { el('err').textContent = r.error; return; }
+  var parts = [];
+  if (r.stats && r.stats.length) {
+    var s = document.createElement('div'); s.className = 'stats';
+    r.stats.forEach(function (x) { var d = document.createElement('div'); d.className = 'stat'; var b = document.createElement('b'); b.textContent = x[1]; var l = document.createElement('span'); l.textContent = x[0]; d.appendChild(b); d.appendChild(l); s.appendChild(d); parts.push(x[0] + ': ' + x[1]); });
+    out.appendChild(s);
+  }
+  if (r.table) {
+    var t = document.createElement('table'), h = document.createElement('tr');
+    r.table.head.forEach(function (x) { var th = document.createElement('th'); th.textContent = x; h.appendChild(th); });
+    t.appendChild(h);
+    r.table.rows.forEach(function (row) { var tr = document.createElement('tr'); row.forEach(function (c) { var td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }); t.appendChild(tr); });
+    out.appendChild(t);
+  }
+  (r.items || []).forEach(function (it) {
+    var d = document.createElement('div'); d.className = 'item ' + (it.sev || ''); var a = document.createElement('div'); a.className = 't'; a.textContent = it.title; d.appendChild(a);
+    if (it.text) { var b = document.createElement('div'); b.className = 'd'; b.textContent = it.text; d.appendChild(b); }
+    out.appendChild(d); parts.push((it.title || '') + (it.text ? ': ' + it.text : ''));
+  });
+  if (r.pre) { var p = document.createElement('pre'); p.textContent = r.pre; out.appendChild(p); parts.push(r.pre); }
+  lastText = parts.join('\n');
+}
+
+(function init() {
+  var box = el('inputs');
+  LABELS.forEach(function (l, i) {
+    var lab = document.createElement('label'); lab.setAttribute('for', 'in' + i); lab.textContent = l;
+    var ta = document.createElement('textarea'); ta.id = 'in' + i; ta.spellcheck = false; ta.value = SAMPLE_INPUTS[i] || '';
+    ta.addEventListener('input', render);
+    box.appendChild(lab); box.appendChild(ta);
+  });
+  el('b-run').addEventListener('click', render);
+  el('b-sample').addEventListener('click', function () { LABELS.forEach(function (_, i) { el('in' + i).value = SAMPLE_INPUTS[i] || ''; }); render(); });
+  el('b-clear').addEventListener('click', function () { LABELS.forEach(function (_, i) { el('in' + i).value = ''; }); render(); });
+  el('b-copy').addEventListener('click', function () { if (lastText && navigator.clipboard) navigator.clipboard.writeText(lastText); });
+  render();
+})();
+</script>
+</body>
+</html>
